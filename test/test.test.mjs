@@ -109,6 +109,35 @@ describe('postcss-cachebuster', function () {
     });
   });
 
+  it.each(['mtime', 'checksum'])('Leave external URLs untouched without filesystem access (%s)', async function (type) {
+    const stat = vi.spyOn(fs, 'statSync');
+    const input = [
+      '@import url("https://cdn.example.org/styles.css") print;',
+      '@import url(//cdn.example.org/styles.css) screen;',
+      '@import url(data:text/css,body%7B%7D);',
+      'a{background:url(//localhost.example.org/styles.css),url(https://example.org/x),url(data:image/png;base64,abc)}',
+    ].join('\n');
+    await assert(input, input, { type, cssPath: '/test/css' });
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it('Keep import conditions and only rewrite the imported URL', async function () {
+    const conditions = ' layer(theme) supports(display: grid) screen and (min-width: 30em);';
+    await assert(
+      '@import url("/css/styles.css")' + conditions,
+      `@import url("/css/styles.css?v${cssMtime}")` + conditions,
+      { imagesPath: '/test/' },
+    );
+  });
+
+  it('Keep custom import URL handling', async function () {
+    const type = vi.fn(() => 'versioned.css');
+    await assert('@import url("https://example.org/a.css");', '@import url("https://example.org/versioned.css");', {
+      type,
+    });
+    expect(type).toHaveBeenCalledExactlyOnceWith('a.css', 'a.css');
+  });
+
   it('Add cachebuster to all imports in the css file', async function () {
     await assert(
       '@import url("/css/styles.css");@import url("/css/styles.css");',

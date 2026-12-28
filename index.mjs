@@ -4,17 +4,10 @@ import chalk from 'chalk';
 
 import path from 'node:path';
 
-/**
- * parsed
- * @typedef {Object} parsed
- * @property {URL} u
- * @property {boolean} isAbsolute
- * @property {boolean} isRootRelativeButNotProtocolRelative
- * @property {string} originalUrl
- */
-
 const plugin = (opts = {}) => {
   const pattern = /url\((['"])?([^'")]+)(['"])?\)/g;
+  const importPattern = new RegExp('^' + pattern.source);
+  const scheme = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
   // prettier-ignore
   const supportedPropsDefault = [
     'background',
@@ -111,83 +104,54 @@ const plugin = (opts = {}) => {
 
   const DUMMY_BASE = 'http://localhost';
 
-  /**
-   * @param input {string}
-   * @returns {parsed}
-   */
-  function parseUrlPreserveRelative(input) {
-    const isAbsolute = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(input);
-    const isRootRelativeButNotProtocolRelative = /^\/(?!\/)/.test(input);
-    const u = isAbsolute ? new URL(input) : new URL(input, DUMMY_BASE);
-    return { u, isAbsolute, isRootRelativeButNotProtocolRelative, originalUrl: input };
-  }
-
-  /**
-   * @param parsed {parsed}
-   * @returns {string|string}
-   */
-  function formatUrlPreserveRelative(parsed) {
-    const u = parsed.u;
-    const isAbsolute = parsed.isAbsolute;
-    const isRootRelativeButNotProtocolRelative = parsed.isRootRelativeButNotProtocolRelative;
-
-    if (isAbsolute) {
-      return u.toString();
-    }
-    const url = `${u.pathname}${u.search}${u.hash}`;
-    if (!isRootRelativeButNotProtocolRelative) {
-      // remove start slash
-      return url.substring(1);
-    }
-    return url;
-  }
-
   return {
     postcssPlugin: 'postcss-cachebuster',
     Once(root) {
       const cache = new Map();
       const inputFile = opts.cssPath || root.source?.input?.file || '';
 
-      root.walkAtRules('import', function walkThroughtImports(atrule) {
-        pattern.lastIndex = 0;
-        const results = pattern.exec(atrule.params);
-        if (!results) return;
-
-        const quote = results[1] || '"';
-        const originalUrl = results[2];
-
-        const parsed = parseUrlPreserveRelative(originalUrl);
-        updateAssetUrl(parsed.u, inputFile, parsed.isRootRelativeButNotProtocolRelative, cache);
-
-        atrule.params = 'url(' + quote + formatUrlPreserveRelative(parsed) + quote + ')';
-      });
-
-      root.walkDecls(function walkThroughtDeclarations(declaration) {
-        // only image and font related declarations
-        if (supportedProps.indexOf(declaration.prop) === -1) {
-          return;
+      function rewriteUrl(match, quote, originalUrl, customImport) {
+        // Custom import handlers historically receive absolute URLs too.
+        const input = customImport ? originalUrl : originalUrl.trimStart();
+        const isAbsolute = scheme.test(input);
+        if (!customImport && (isAbsolute || input.startsWith('//'))) {
+          return match;
         }
 
-        declaration.value = declaration.value.replace(pattern, function (match, quote, originalUrl) {
-          quote = quote || '"';
+        const assetUrl = isAbsolute ? new URL(originalUrl) : new URL(originalUrl, DUMMY_BASE);
+        if (
+          !customImport &&
+          (assetUrl.origin !== DUMMY_BASE ||
+            assetUrl.pathname.startsWith('//') ||
+            assetUrl.pathname.includes(';base64'))
+        ) {
+          return match;
+        }
 
-          const parsed = parseUrlPreserveRelative(originalUrl);
-          const assetUrl = parsed.u;
+        const rootRelative = /^\/(?!\/)/.test(originalUrl);
+        updateAssetUrl(assetUrl, inputFile, rootRelative, cache);
 
-          // only locals
-          if (
-            assetUrl.toString().indexOf(DUMMY_BASE) !== 0 ||
-            parsed.isAbsolute ||
-            assetUrl.pathname.indexOf('//') === 0 ||
-            assetUrl.pathname.indexOf(';base64') !== -1
-          ) {
-            return match;
-          }
+        let url = assetUrl.href;
+        if (!isAbsolute) {
+          const pathname = rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
+          url = pathname + assetUrl.search + assetUrl.hash;
+        }
+        quote = quote || '"';
+        return 'url(' + quote + url + quote + ')';
+      }
 
-          updateAssetUrl(assetUrl, inputFile, parsed.isRootRelativeButNotProtocolRelative, cache);
+      root.walkAtRules('import', function (atrule) {
+        atrule.params = atrule.params.replace(importPattern, (match, quote, originalUrl) =>
+          rewriteUrl(match, quote, originalUrl, typeof opts.type === 'function'),
+        );
+      });
 
-          return 'url(' + quote + formatUrlPreserveRelative(parsed) + quote + ')';
-        });
+      root.walkDecls(function (declaration) {
+        if (supportedProps.includes(declaration.prop)) {
+          declaration.value = declaration.value.replace(pattern, (match, quote, originalUrl) =>
+            rewriteUrl(match, quote, originalUrl, false),
+          );
+        }
       });
     },
   };
