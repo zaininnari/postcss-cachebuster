@@ -5,7 +5,7 @@ This project is a fork of https://github.com/glebmachine/postcss-cachebuster.
 - Package name: `@zaininnari/postcss-cachebuster`
 - This fork focuses on keeping the plugin working on modern Node.js/PostCSS.
 
-[PostCSS] plugin added cachebuster to local files based on their date changed.
+This [PostCSS] plugin adds a cachebuster to local asset URLs using each file's modification time by default.
 
 ## Install
 
@@ -21,21 +21,25 @@ import cachebuster from '@zaininnari/postcss-cachebuster';
 
 const result = await postcss([
   cachebuster({
-    imagesPath: '/images',
-    cssPath: '/stylesheets',
+    imagesPath: '/public',
+    cssPath: '/public/css',
   }),
 ]).process(css, { from: undefined });
 
 result.css;
 ```
 
+The example resolves root-relative URLs from `public/` and relative URLs from `public/css/` under the working directory.
+Use root-relative URLs for assets outside the CSS directory. The plugin normalizes away leading `../` segments before
+resolving relative paths.
+
 ## Input css example
 
 ```css
 @import url('/css/styles.css');
 .foo {
-  background-image: url('../images/index/logo.png');
-  behavior: url('../behaviors/backgroundsize.min.htc');
+  background-image: url('/images/index/logo.png');
+  behavior: url('/behaviors/backgroundsize.min.htc');
 }
 @font-face {
   font-family: 'My font';
@@ -48,8 +52,8 @@ result.css;
 ```css
 @import url('/css/styles.css?v66f22a33fff');
 .foo {
-  background-image: url('../images/index/logo.png?v14f32a475b8');
-  behavior: url('../behaviors/backgroundsize.min.htc?v15f55a666c2');
+  background-image: url('/images/index/logo.png?v14f32a475b8');
+  behavior: url('/behaviors/backgroundsize.min.htc?v15f55a666c2');
 }
 @font-face {
   font-family: 'My font';
@@ -65,8 +69,8 @@ import cachebuster from '@zaininnari/postcss-cachebuster';
 
 postcss([
   cachebuster({
-    imagesPath: '/images',
-    cssPath: '/stylesheets',
+    imagesPath: '/public',
+    cssPath: '/public/css',
   }),
 ]);
 ```
@@ -77,11 +81,14 @@ See [PostCSS] docs for examples for your environment.
 
 ## Options
 
-- `cssPath` - option to redefine relative images resolving directory (by default the same as css file folder)
-- `imagesPath` - variable to define absolute images base path
+- `cssPath` - directory for relative URLs. Defaults to the input CSS file's directory, or the working directory if
+  `from` is omitted.
+- `imagesPath` - directory for root-relative URLs. Defaults to the working directory.
 - `type` - define cachebuster type, `mtime` by default, allows: `mtime`, `checksum` (checksum based on a hash algorithm),
-  or a function which receives the absolute path to the file as an argument and whose return value becomes
-  the url pathname.
+  or a function that receives the resolved file path and the URL pathname and returns the replacement pathname.
+  The file path can be relative when both `cssPath` and `from` are omitted.
+  The built-in modes skip external URLs and reuse results within a single stylesheet. A custom function runs for
+  each processed reference, including external `@import url(...)` rules.
 - `paramName` - prefix for the cachebuster value added to an asset's query
   string (defaults to `v`). The default of `v` produces URLs like
   `images/horse.jpg?v32f14a88dcf`. You can include an `=` to format it as a
@@ -93,6 +100,10 @@ See [PostCSS] docs for examples for your environment.
 - `additionalProps` - array of additional CSS properties to support
 - `supportedProps` - replacement array of supported CSS properties (see below
   for the default list of supported properties).
+
+Start both path options with `/`. The plugin appends them to the working directory.
+Symbolic links can point outside those directories.
+When processing untrusted CSS, restrict the build process's filesystem access to the assets it needs.
 
 Default supported properties:
 
