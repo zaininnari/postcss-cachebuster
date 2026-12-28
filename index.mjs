@@ -4,6 +4,27 @@ import chalk from 'chalk';
 
 import path from 'node:path';
 
+const CHUNK_SIZE = 1024 * 1024;
+
+function checksum(assetPath, size, algorithm) {
+  const hash = crypto.createHash(algorithm);
+  if (size <= CHUNK_SIZE) {
+    return hash.update(fs.readFileSync(assetPath)).digest('hex');
+  }
+
+  const buffer = Buffer.alloc(CHUNK_SIZE);
+  const fd = fs.openSync(assetPath, 'r');
+  try {
+    let bytesRead;
+    while ((bytesRead = fs.readSync(fd, buffer)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 const plugin = (opts = {}) => {
   const pattern = /url\((['"])?([^'")]+)(['"])?\)/g;
   const importPattern = new RegExp('^' + pattern.source);
@@ -54,9 +75,7 @@ const plugin = (opts = {}) => {
     }
 
     const cachebuster =
-      type === 'checksum'
-        ? crypto.createHash(opts.hashAlgorithm).update(fs.readFileSync(assetPath)).digest('hex')
-        : stats.mtime.getTime().toString(16);
+      type === 'checksum' ? checksum(assetPath, stats.size, opts.hashAlgorithm) : stats.mtime.getTime().toString(16);
     cache.set(assetPath, cachebuster);
     return cachebuster;
   }

@@ -1,6 +1,8 @@
 import postcss from 'postcss';
 import path from 'node:path';
 import fs from 'fs';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
 import chalk from 'chalk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -245,6 +247,37 @@ describe('postcss-cachebuster', function () {
       'a { background-image : url("files/horse.jpg?v8a88fc3de434b972f5bebdcd33474cc2259310c1"); }',
       { type: 'checksum', hashAlgorithm: 'sha1', cssPath: '/test/' },
     );
+  });
+
+  it('Hash large files in bounded reads and close the file on failure before retrying', function () {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cachebuster-'));
+    const file = path.join(dir, 'image.bin');
+    const processor = postcss([plugin({ type: 'checksum', hashAlgorithm: 'sha256' })]);
+    const build = () => processor.process('a{background:url(image.bin)}', { from: path.join(dir, 'styles.css') }).css;
+    const chunkSize = 1024 * 1024;
+    try {
+      for (const size of [chunkSize - 1, chunkSize, chunkSize + 1, 2 * chunkSize]) {
+        const data = Buffer.alloc(size, 42);
+        data[size - 1] = 99;
+        fs.writeFileSync(file, data);
+        const hash = createHash('sha256').update(data).digest('hex');
+        expect(build()).toBe(`a{background:url("image.bin?v${hash}")}`);
+      }
+
+      const hash = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+      const readSync = fs.readSync;
+      const read = vi.spyOn(fs, 'readSync');
+      const close = vi.spyOn(fs, 'closeSync');
+      read.mockImplementationOnce(readSync).mockImplementationOnce(() => {
+        throw new Error('read failed');
+      });
+      expect(build).toThrow('read failed');
+      expect(close).toHaveBeenCalledExactlyOnceWith(read.mock.calls[0][0]);
+      expect(build()).toBe(`a{background:url("image.bin?v${hash}")}`);
+      expect(read.mock.calls.every(([, buffer]) => buffer.length <= chunkSize)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 
   it('Skip unrecognized CSS property', async function () {
