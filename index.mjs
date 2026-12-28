@@ -27,7 +27,8 @@ function checksum(assetPath, size, algorithm) {
 
 const plugin = (opts = {}) => {
   const pattern = /url\((['"])?([^'")]+)(['"])?\)/g;
-  const importPattern = new RegExp('^' + pattern.source);
+  // Match a complete URL, including parentheses inside quotes and spaces in CSS escapes.
+  const importPattern = /^url\((?:(["'])((?:[^"'\\]|\\[^"'])+)\1|((?:[^"'()\\]|\\[^"'])+))\)/;
   const scheme = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
   // prettier-ignore
   const supportedPropsDefault = [
@@ -82,8 +83,9 @@ const plugin = (opts = {}) => {
 
   const DUMMY_BASE = 'http://localhost';
 
-  function parseAsset(originalUrl, customImport) {
+  function parseAsset(originalUrl, isImport) {
     // Custom import handlers historically receive absolute URLs too.
+    const customImport = isImport && typeof opts.type === 'function';
     const input = customImport ? originalUrl : originalUrl.trimStart();
     const isAbsolute = scheme.test(input);
     if (!customImport && (isAbsolute || input.startsWith('//'))) {
@@ -96,10 +98,10 @@ const plugin = (opts = {}) => {
 
     try {
       const assetUrl = isAbsolute ? new URL(originalUrl) : new URL(originalUrl, DUMMY_BASE);
-      if (
-        !customImport &&
-        (assetUrl.origin !== DUMMY_BASE || assetUrl.pathname.startsWith('//') || assetUrl.pathname.includes(';base64'))
-      ) {
+      if (!customImport && assetUrl.origin !== DUMMY_BASE) {
+        return;
+      }
+      if (!isImport && (assetUrl.pathname.startsWith('//') || assetUrl.pathname.includes(';base64'))) {
         return;
       }
       return { assetUrl, isAbsolute, pathname: decodeURI(assetUrl.pathname) };
@@ -113,10 +115,10 @@ const plugin = (opts = {}) => {
     postcssPlugin: 'postcss-cachebuster',
     Once(root) {
       const cache = new Map();
-      const cssPath = opts.cssPath || path.posix.dirname(root.source?.input?.file || '');
+      const cssPath = opts.cssPath || path.dirname(root.source?.input?.file || '');
 
-      function rewriteUrl(match, quote, originalUrl, customImport) {
-        const parsed = parseAsset(originalUrl, customImport);
+      function rewriteUrl(match, quote, originalUrl, isImport) {
+        const parsed = parseAsset(originalUrl, isImport);
         if (!parsed) return match;
 
         const { assetUrl, isAbsolute, pathname } = parsed;
@@ -136,16 +138,26 @@ const plugin = (opts = {}) => {
 
         let url = assetUrl.href;
         if (!isAbsolute) {
-          url = (rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1)) + assetUrl.search + assetUrl.hash;
+          let outputPath = rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
+          // Keep .// relative instead of turning it into a root-relative or external URL.
+          if (isImport && typeof opts.type !== 'function' && assetUrl.pathname.startsWith('//')) {
+            outputPath = originalUrl.split(/[?#]/, 1)[0];
+          }
+          url = outputPath + assetUrl.search + assetUrl.hash;
         }
         quote = quote || '"';
         return 'url(' + quote + url + quote + ')';
       }
 
       root.walkAtRules('import', function (atrule) {
-        atrule.params = atrule.params.replace(importPattern, (match, quote, originalUrl) =>
-          rewriteUrl(match, quote, originalUrl, typeof opts.type === 'function'),
-        );
+        // Other plugins can leave whitespace and comments in params instead of raws.
+        const prefix = atrule.params.match(/^(?:[ \t\n\f\r]|\/\*[\s\S]*?\*\/)*/)[0];
+        const params = atrule.params.slice(prefix.length);
+        atrule.params =
+          prefix +
+          params.replace(importPattern, (match, quote, quoted, unquoted) =>
+            rewriteUrl(match, quote, quoted ?? unquoted, true),
+          );
       });
 
       root.walkDecls(function (declaration) {

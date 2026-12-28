@@ -172,6 +172,91 @@ describe('postcss-cachebuster', function () {
     );
   });
 
+  it.each(['"', "'"])('Keep closing parentheses inside %s-quoted import URLs', function (quote) {
+    const input = `@import url(${quote}styles.css?theme=(dark)#x${quote}) print; .after{color:red}`;
+    const result = postcss([plugin({ cssPath: '/test/css' })]).process(input, { from: undefined });
+    expect(result.css).toBe(input.replace('#x', `&v${cssMtime}#x`));
+    expect(postcss.parse(result.css).nodes).toHaveLength(2);
+  });
+
+  it('Keep the complete filename when a quoted import path contains parentheses', async function () {
+    const type = vi.fn(() => 'versioned.css');
+    await assert('@import url("theme (dark).css");', '@import url("versioned.css");', { type });
+    expect(type).toHaveBeenCalledExactlyOnceWith('theme (dark).css', 'theme%20(dark).css');
+  });
+
+  it.each(['　styles.css', '資料　見本.css', 'theme\u00a0light.css'])(
+    'Keep non-ASCII whitespace in the import filename %s',
+    async function (filename) {
+      const type = vi.fn(() => 'changed.css');
+      await assert('@import url( ' + filename + ' );', '@import url("changed.css");', { type });
+      expect(type).toHaveBeenCalledExactlyOnceWith(filename, encodeURI(filename));
+    },
+  );
+
+  it.each(['my\\ file.css', 'my\\20 file.css'])('Keep invoking the custom type for %s', async function (filename) {
+    const type = vi.fn(() => 'changed.css');
+    await assert('@import url(' + filename + ');', '@import url("changed.css");', { type });
+    expect(type).toHaveBeenCalledOnce();
+  });
+
+  it('Leave previously unsupported whitespace around a quoted import path untouched', async function () {
+    const input = '@import url( "../css/styles.css" ) screen;';
+    await assert(input, input, { cssPath: '/test/css' });
+  });
+
+  it('Leave imports with embedded quotes untouched', async function () {
+    const input = `@import url("../theme's.css");@import url('../theme"dark.css');`;
+    const type = vi.fn();
+    await assert(input, input, { type });
+    expect(type).not.toHaveBeenCalled();
+  });
+
+  it.each([' ', '/* url(ignore.css) */', ' \n/* a */ /* b */ '])(
+    'Preserve the prefix %j of an import created by another plugin',
+    function (prefix) {
+      const params = prefix + 'url(styles.css) layer(theme)';
+      const root = postcss.root({ nodes: [postcss.atRule({ name: 'import', params })] });
+      const type = vi.fn(() => 'changed.css');
+      const result = postcss([plugin({ type })]).process(root, { from: undefined });
+      expect(result.root.first.params).toBe(prefix + 'url("changed.css") layer(theme)');
+      expect(type).toHaveBeenCalledExactlyOnceWith('styles.css', 'styles.css');
+    },
+  );
+
+  it('Only rewrite a complete leading URL in an import', function () {
+    const type = vi.fn();
+    for (const params of ['"other.css" supports(background: url(x))', 'url("incomplete.css) screen']) {
+      const root = postcss.root({ nodes: [postcss.atRule({ name: 'import', params })] });
+      const result = postcss([plugin({ type })]).process(root, { from: undefined });
+      expect(result.root.first.params).toBe(params);
+    }
+    expect(type).not.toHaveBeenCalled();
+  });
+
+  it('Treat ;base64 in a local import filename as part of the path', async function () {
+    const stat = vi.spyOn(fs, 'statSync').mockReturnValueOnce({ mtime: new Date(42) });
+    await assert('@import url("theme;base64.css");', '@import url("theme;base64.css?v2a");');
+    expect(stat).toHaveBeenCalledExactlyOnceWith('theme;base64.css', { throwIfNoEntry: false });
+  });
+
+  it.each(['.//styles.css', './//styles.css', '/.//styles.css'])(
+    'Keep local import %s local after adding the cachebuster',
+    async function (url) {
+      await assert(`@import url("${url}?x#y");`, `@import url("${url}?x&v${cssMtime}#y");`, {
+        cssPath: '/test/css',
+        imagesPath: '/test/css',
+      });
+    },
+  );
+
+  it('Keep skipping protocol-relative localhost URLs in declarations with a custom type', async function () {
+    const type = vi.fn();
+    const input = 'a{background:url("//localhost:8080/css/styles.css")}';
+    await assert(input, input, { type });
+    expect(type).not.toHaveBeenCalled();
+  });
+
   it('Keep custom import URL handling', async function () {
     const type = vi.fn(() => 'versioned.css');
     await assert('@import url("https://example.org/a.css");', '@import url("https://example.org/versioned.css");', {
