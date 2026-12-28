@@ -48,6 +48,11 @@ const plugin = (opts = {}) => {
       return;
     }
 
+    if (type === 'checksum' && !stats.isFile()) {
+      console.log('Cachebuster:', chalk.yellow('not a regular file', assetPath));
+      return;
+    }
+
     const cachebuster =
       type === 'checksum'
         ? crypto.createHash(opts.hashAlgorithm).update(fs.readFileSync(assetPath)).digest('hex')
@@ -56,85 +61,63 @@ const plugin = (opts = {}) => {
     return cachebuster;
   }
 
-  /**
-   * @param assetUrl {URL}
-   * @param file {string}
-   * @param imagesPath {string}
-   * @param isRootRelativeButNotProtocolRelative {boolean}
-   * @returns {string}
-   */
-  function resolveUrl(assetUrl, file, imagesPath, isRootRelativeButNotProtocolRelative) {
-    let assetPath = decodeURI(assetUrl.pathname);
+  const DUMMY_BASE = 'http://localhost';
 
-    // URL pathname always use '/', so use the POSIX API here to avoid introducing OS-specific path separators.
-    const posixPath = path.posix;
-
-    if (isRootRelativeButNotProtocolRelative) {
-      assetPath = posixPath.join(imagesPath, assetPath);
-    } else {
-      assetPath = posixPath.join(opts.cssPath || posixPath.dirname(file), assetPath);
-    }
-    return assetPath;
-  }
-
-  /**
-   * @param assetUrl {URL}
-   * @param inputFile {string}
-   * @param isRootRelativeButNotProtocolRelative {boolean}
-   * @param cache {Map<string, string>}
-   */
-  function updateAssetUrl(assetUrl, inputFile, isRootRelativeButNotProtocolRelative, cache) {
-    const assetPath = resolveUrl(assetUrl, inputFile, opts.imagesPath, isRootRelativeButNotProtocolRelative);
-
-    // complete url with cachebuster
-    const originPath = isRootRelativeButNotProtocolRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
-    const cachebuster = createCachebuster(assetPath, originPath, cache);
-    if (!cachebuster) {
+  function parseAsset(originalUrl, customImport) {
+    // Custom import handlers historically receive absolute URLs too.
+    const input = customImport ? originalUrl : originalUrl.trimStart();
+    const isAbsolute = scheme.test(input);
+    if (!customImport && (isAbsolute || input.startsWith('//'))) {
       return;
     }
 
-    if (typeof opts.type === 'function') {
-      assetUrl.pathname = cachebuster;
-    } else if (assetUrl.search && assetUrl.search.length > 1) {
-      assetUrl.search = assetUrl.search + '&' + opts.paramName + cachebuster;
-    } else {
-      assetUrl.search = '?' + opts.paramName + cachebuster;
+    if (typeof opts.type !== 'function' && input.startsWith('#')) {
+      return;
+    }
+
+    try {
+      const assetUrl = isAbsolute ? new URL(originalUrl) : new URL(originalUrl, DUMMY_BASE);
+      if (
+        !customImport &&
+        (assetUrl.origin !== DUMMY_BASE || assetUrl.pathname.startsWith('//') || assetUrl.pathname.includes(';base64'))
+      ) {
+        return;
+      }
+      return { assetUrl, isAbsolute, pathname: decodeURI(assetUrl.pathname) };
+    } catch (error) {
+      if (error.code !== 'ERR_INVALID_URL' && !(error instanceof URIError)) throw error;
+      console.log('Cachebuster:', chalk.yellow('invalid asset URL'));
     }
   }
-
-  const DUMMY_BASE = 'http://localhost';
 
   return {
     postcssPlugin: 'postcss-cachebuster',
     Once(root) {
       const cache = new Map();
-      const inputFile = opts.cssPath || root.source?.input?.file || '';
+      const cssPath = opts.cssPath || path.posix.dirname(root.source?.input?.file || '');
 
       function rewriteUrl(match, quote, originalUrl, customImport) {
-        // Custom import handlers historically receive absolute URLs too.
-        const input = customImport ? originalUrl : originalUrl.trimStart();
-        const isAbsolute = scheme.test(input);
-        if (!customImport && (isAbsolute || input.startsWith('//'))) {
-          return match;
-        }
+        const parsed = parseAsset(originalUrl, customImport);
+        if (!parsed) return match;
 
-        const assetUrl = isAbsolute ? new URL(originalUrl) : new URL(originalUrl, DUMMY_BASE);
-        if (
-          !customImport &&
-          (assetUrl.origin !== DUMMY_BASE ||
-            assetUrl.pathname.startsWith('//') ||
-            assetUrl.pathname.includes(';base64'))
-        ) {
-          return match;
-        }
-
+        const { assetUrl, isAbsolute, pathname } = parsed;
         const rootRelative = /^\/(?!\/)/.test(originalUrl);
-        updateAssetUrl(assetUrl, inputFile, rootRelative, cache);
+        // URL pathnames use POSIX separators on every platform.
+        const assetPath = path.posix.join(rootRelative ? opts.imagesPath : cssPath, pathname);
+        const originPath = rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
+        const cachebuster = createCachebuster(assetPath, originPath, cache);
+        if (cachebuster) {
+          if (typeof opts.type === 'function') {
+            assetUrl.pathname = cachebuster;
+          } else {
+            const prefix = assetUrl.search ? assetUrl.search + '&' : '?';
+            assetUrl.search = prefix + opts.paramName + cachebuster;
+          }
+        }
 
         let url = assetUrl.href;
         if (!isAbsolute) {
-          const pathname = rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
-          url = pathname + assetUrl.search + assetUrl.hash;
+          url = (rootRelative ? assetUrl.pathname : assetUrl.pathname.substring(1)) + assetUrl.search + assetUrl.hash;
         }
         quote = quote || '"';
         return 'url(' + quote + url + quote + ')';

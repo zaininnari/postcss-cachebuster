@@ -58,6 +58,46 @@ describe('postcss-cachebuster', function () {
     );
   });
 
+  it('Keep malformed URLs and continue processing valid references', async function () {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const invalid = '@import url("sale50%.css") screen;a{background:url(%FF),url("files/horse.jpg")}';
+    await assert(invalid, invalid.replace('horse.jpg', 'horse.jpg?v' + horseMtime), { cssPath: '/test/' });
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it('Skip an invalid import URL before calling the custom type', async function () {
+    const type = vi.fn();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const input = '@import url("https://[bad") print;';
+    await assert(input, input, { type });
+    expect(type).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledExactlyOnceWith('Cachebuster:', chalk.yellow('invalid asset URL'));
+  });
+
+  it.each(['mtime', 'checksum'])('Skip fragment-only references before accessing files (%s)', async function (type) {
+    const stat = vi.spyOn(fs, 'statSync');
+    const input = 'a{background:url(#mask),url("#other")}';
+    await assert(input, input, { type, cssPath: '/test/' });
+    expect(stat).not.toHaveBeenCalled();
+  });
+
+  it('Do not read directories when calculating checksums', async function () {
+    const read = vi.spyOn(fs, 'readFileSync');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const input = 'a{background:url("files/")}';
+    await assert(input, input, { type: 'checksum', cssPath: '/test/' });
+    expect(read).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('Propagate errors from a custom type', function () {
+    const type = () => {
+      throw new URIError('custom type failed');
+    };
+    const result = postcss([plugin({ type })]).process('a{background:url(x.jpg)}', { from: undefined });
+    expect(() => result.css).toThrow('custom type failed');
+  });
+
   it('Skip unresolved images', async function () {
     const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(function () {});
     await assert(
