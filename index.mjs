@@ -4,8 +4,6 @@ import chalk from 'chalk';
 
 import path from 'node:path';
 
-const checksums = {};
-
 /**
  * parsed
  * @typedef {Object} parsed
@@ -35,31 +33,33 @@ const plugin = (opts = {}) => {
   opts.additionalProps = opts.additionalProps || [];
   const supportedProps = opts.supportedProps.concat(opts.additionalProps);
 
-  function createCachebuster(assetPath, origPath, type) {
-    let cachebuster;
-
+  function createCachebuster(assetPath, origPath, cache) {
+    const type = opts.type;
     if (typeof type === 'function') {
-      cachebuster = type(assetPath, origPath);
-    } else if (!fs.existsSync(assetPath)) {
-      console.log('Cachebuster:', chalk.yellow('file unreachable or not exists', assetPath));
-    } else if (type === 'checksum') {
-      // Used to distinguish between different hash algorithms among the
-      // remembered checksum values in the `checksums` array.
-      const checksumKey = [assetPath, opts.hashAlgorithm].join('|');
-
-      if (checksums[checksumKey]) {
-        cachebuster = checksums[checksumKey];
-      } else {
-        const data = fs.readFileSync(assetPath);
-        cachebuster = crypto.createHash(opts.hashAlgorithm).update(data).digest('hex');
-
-        checksums[checksumKey] = cachebuster;
-      }
-    } else {
-      const mtime = fs.statSync(assetPath).mtime;
-      cachebuster = mtime.getTime().toString(16);
+      return type(assetPath, origPath);
     }
 
+    if (cache.has(assetPath)) {
+      return cache.get(assetPath);
+    }
+
+    let stats;
+    try {
+      stats = fs.statSync(assetPath, { throwIfNoEntry: false });
+    } catch (error) {
+      // Preserve the previous warning for inaccessible paths, e.g. ENAMETOOLONG.
+      if (fs.existsSync(assetPath)) throw error;
+    }
+    if (!stats) {
+      console.log('Cachebuster:', chalk.yellow('file unreachable or not exists', assetPath));
+      return;
+    }
+
+    const cachebuster =
+      type === 'checksum'
+        ? crypto.createHash(opts.hashAlgorithm).update(fs.readFileSync(assetPath)).digest('hex')
+        : stats.mtime.getTime().toString(16);
+    cache.set(assetPath, cachebuster);
     return cachebuster;
   }
 
@@ -88,13 +88,14 @@ const plugin = (opts = {}) => {
    * @param assetUrl {URL}
    * @param inputFile {string}
    * @param isRootRelativeButNotProtocolRelative {boolean}
+   * @param cache {Map<string, string>}
    */
-  function updateAssetUrl(assetUrl, inputFile, isRootRelativeButNotProtocolRelative) {
+  function updateAssetUrl(assetUrl, inputFile, isRootRelativeButNotProtocolRelative, cache) {
     const assetPath = resolveUrl(assetUrl, inputFile, opts.imagesPath, isRootRelativeButNotProtocolRelative);
 
     // complete url with cachebuster
     const originPath = isRootRelativeButNotProtocolRelative ? assetUrl.pathname : assetUrl.pathname.substring(1);
-    const cachebuster = createCachebuster(assetPath, originPath, opts.type);
+    const cachebuster = createCachebuster(assetPath, originPath, cache);
     if (!cachebuster) {
       return;
     }
@@ -144,6 +145,7 @@ const plugin = (opts = {}) => {
   return {
     postcssPlugin: 'postcss-cachebuster',
     Once(root) {
+      const cache = new Map();
       const inputFile = opts.cssPath || root.source?.input?.file || '';
 
       root.walkAtRules('import', function walkThroughtImports(atrule) {
@@ -155,7 +157,7 @@ const plugin = (opts = {}) => {
         const originalUrl = results[2];
 
         const parsed = parseUrlPreserveRelative(originalUrl);
-        updateAssetUrl(parsed.u, inputFile, parsed.isRootRelativeButNotProtocolRelative, parsed.originalUrl);
+        updateAssetUrl(parsed.u, inputFile, parsed.isRootRelativeButNotProtocolRelative, cache);
 
         atrule.params = 'url(' + quote + formatUrlPreserveRelative(parsed) + quote + ')';
       });
@@ -182,7 +184,7 @@ const plugin = (opts = {}) => {
             return match;
           }
 
-          updateAssetUrl(assetUrl, inputFile, parsed.isRootRelativeButNotProtocolRelative);
+          updateAssetUrl(assetUrl, inputFile, parsed.isRootRelativeButNotProtocolRelative, cache);
 
           return 'url(' + quote + formatUrlPreserveRelative(parsed) + quote + ')';
         });

@@ -81,6 +81,20 @@ describe('postcss-cachebuster', function () {
     );
   });
 
+  it('Keep the missing file warning when the filesystem rejects the path', async function () {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(fs, 'statSync').mockImplementationOnce(() => {
+      throw new Error('ENAMETOOLONG');
+    });
+    vi.spyOn(fs, 'existsSync').mockReturnValueOnce(false);
+    const input = 'a{background:url("missing.jpg")}';
+    await assert(input, input);
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      'Cachebuster:',
+      chalk.yellow('file unreachable or not exists', 'missing.jpg'),
+    );
+  });
+
   it('Process .htc file', async function () {
     await assert(
       'a { behavior : url("files/backgroundsize.htc"); }',
@@ -101,6 +115,36 @@ describe('postcss-cachebuster', function () {
       '@import url("/css/styles.css?v' + cssMtime + '");@import url("/css/styles.css?v' + cssMtime + '");',
       { imagesPath: '/test/' },
     );
+  });
+
+  it('Look up the same file once per stylesheet, keeping each query and fragment', function () {
+    const processor = postcss([plugin({ imagesPath: '/test/', cssPath: '/test/' })]);
+    const exists = vi.spyOn(fs, 'existsSync');
+    const stat = vi.spyOn(fs, 'statSync');
+    const input = '@import url("/css/styles.css");a{background:url("css/styles.css?x=1#icon")}';
+    const output = `@import url("/css/styles.css?v${cssMtime}");a{background:url("css/styles.css?x=1&v${cssMtime}#icon")}`;
+
+    for (let i = 1; i <= 2; i++) {
+      expect(processor.process(input, { from: undefined }).css).toBe(output);
+      expect(stat).toHaveBeenCalledTimes(i);
+      expect(exists).not.toHaveBeenCalled();
+    }
+  });
+
+  it('Reuse a checksum within a stylesheet and refresh it on the next build', function () {
+    const processor = postcss([plugin({ type: 'checksum', cssPath: '/test/' })]);
+    const read = vi.spyOn(fs, 'readFileSync').mockReturnValueOnce(Buffer.from('abc'));
+    const input = 'a{background:url("files/horse.jpg"),url("files/horse.jpg")}';
+    for (const hash of ['900150983cd24fb0d6963f7d28e17f72', 'ac17ceac5567ecf01eab7c474b3b8426']) {
+      const url = `url("files/horse.jpg?v${hash}")`;
+      expect(processor.process(input, { from: undefined }).css).toBe(`a{background:${url},${url}}`);
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('Call a custom type for every reference, even for the same file', async function () {
+    const type = vi.fn().mockReturnValueOnce('first.jpg').mockReturnValueOnce('second.jpg');
+    await assert('a{background:url(x.jpg),url(x.jpg)}', 'a{background:url("first.jpg"),url("second.jpg")}', { type });
   });
 
   it('Change url with function', async function () {
